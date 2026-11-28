@@ -391,6 +391,11 @@ else
   rm -f $TARGETS_DIR/$ROOTFS/rom/etc/init.d/bcm-base-drivers.list
 fi
 
+if [ "$PROFILE" = "962118GW" ] && [ "${AX86U_RUNNER_MAILBOX_PROBE:-0}" = "1" ]; then
+  python3 "$TARGETS_DIR/../../../tools/ci/install-ax86u-runner-once.py" \
+      "$TARGETS_DIR/$ROOTFS" "$LINUX_VER_STR" || exit 1
+fi
+
 #delete unwanted module
 echo "deleting intermediate wl modules"
 MODULE_CLEAN_UP="wldrv.ko wl_tmp_partial.ko wlpartial.ko"
