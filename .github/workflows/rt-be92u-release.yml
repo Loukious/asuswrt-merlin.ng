@@ -1,0 +1,214 @@
+name: Build RT-BE92U firmware
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Optional tag to create or update a GitHub release
+        required: false
+        type: string
+  push:
+    tags:
+      - "rt-be92u-*"
+
+concurrency:
+  group: rt-be92u-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    container: ubuntu:22.04
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Install build dependencies
+        env:
+          DEBIAN_FRONTEND: noninteractive
+          LANG: C.UTF-8
+        run: |
+          apt-get update
+          apt-get install --no-install-recommends --yes \
+            autoconf autogen automake autopoint bc binutils-dev bison bsdmainutils \
+            build-essential bzip2 ca-certificates cmake cpio curl device-tree-compiler \
+            diffutils docbook-xsl dos2unix file flex g++ gawk gcc gdisk gengetopt \
+            gettext git golang gperf groff-base gtk-doc-tools intltool lib32stdc++6 \
+            lib32z1 libc6-dev-i386 libc6-i386 libexpat1-dev libglib2.0-dev \
+            libltdl-dev liblzo2-dev liblzma-dev libncurses5 libncurses5-dev \
+            libpopt-dev libproxy-dev libslang2-dev libssl-dev libstdc++5 libtool \
+            libtool-bin libvorbis-dev libxml-parser-perl libxml2-dev libyaml-dev \
+            lzma lzma-dev m4 make mtd-utils patch patchelf perl pkg-config \
+            python-is-python3 python2 python3-packaging qemu-user rsync sharutils \
+            shtool sudo tar texinfo u-boot-tools unzip uuid-dev wget xsltproc xxd \
+            zip zlib1g-dev
+          apt-get clean
+          rm -rf /var/lib/apt/lists/*
+          ln -sf bash /bin/sh
+          mkdir -p /projects/bca/tools/linux/hndtools-armeabi-2013.11 \
+                   /projects/hnd/tools/linux/hndtools-armeabi-2011.09 \
+                   /projects/hnd/tools/linux/hndtools-armeabi-2013.11
+          useradd --create-home --shell /bin/bash builder
+
+      - name: Check out firmware source
+        uses: actions/checkout@v7
+        with:
+          path: asuswrt-merlin.ng
+          persist-credentials: false
+          sparse-checkout: |
+            release/src
+            release/src-rt
+            release/src-rt-5.04behnd.4916
+            tools
+
+      - name: Restore firmware Git metadata
+        working-directory: asuswrt-merlin.ng
+        run: |
+          if git rev-parse --verify HEAD >/dev/null 2>&1; then
+            exit 0
+          fi
+
+          git init --quiet
+          git config core.repositoryFormatVersion 1
+          git config extensions.partialClone origin
+          git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git"
+          git config remote.origin.promisor true
+          git config remote.origin.partialclonefilter blob:none
+          git -c protocol.version=2 fetch --quiet --no-tags --depth=1 \
+            --filter=blob:none origin "$GITHUB_SHA"
+          git update-ref refs/heads/actions "$GITHUB_SHA"
+          git symbolic-ref HEAD refs/heads/actions
+
+      - name: Check out Broadcom toolchains
+        uses: actions/checkout@v7
+        with:
+          repository: Asuswrt-Merlin/am-toolchains
+          ref: 534d20bd56e90838e4aeeacfcd9cb80199545ac1
+          path: am-toolchains
+          persist-credentials: false
+          sparse-checkout: |
+            brcm-arm-hnd/crosstools-arm_hf-gcc-13.2-linux-5.15-glibc-2.38-binutils-2.41
+            brcm-arm-hnd/crosstools-aarch64-gcc-13.2-linux-5.15-glibc-2.38-binutils-2.41
+
+      - name: Configure toolchains
+        run: |
+          rm -rf /opt/toolchains
+          ln -s "$GITHUB_WORKSPACE/am-toolchains/brcm-arm-hnd" /opt/toolchains
+
+      - name: Build and package firmware
+        env:
+          TOOLCHAIN_BASE: /opt/toolchains
+          LANG: C.UTF-8
+        run: |
+          build_revision="${GITHUB_SHA:0:10}"
+          chown -R builder:builder "$GITHUB_WORKSPACE"
+          runuser --user builder -- env \
+            BUILDREV="$build_revision" \
+            LANG="$LANG" \
+            TOOLCHAIN_BASE="$TOOLCHAIN_BASE" \
+            "$GITHUB_WORKSPACE/asuswrt-merlin.ng/tools/ci/build-rt-be92u.sh" \
+            "$GITHUB_WORKSPACE/dist/rt-be92u"
+
+      - name: Upload firmware artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: rt-be92u-firmware
+          path: dist/rt-be92u/*
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
+
+  release:
+    if: ${{ github.event_name == 'push' || inputs.release_tag != '' }}
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      RELEASE_TAG: ${{ github.event_name == 'push' && github.ref_name || inputs.release_tag }}
+    steps:
+      - name: Download firmware artifact
+        uses: actions/download-artifact@v7
+        with:
+          name: rt-be92u-firmware
+          path: release-assets
+
+      - name: Create or update release
+        run: |
+          set -Eeuo pipefail
+          shopt -s nullglob
+          archives=(release-assets/RT-BE92U_*.zip)
+          if (( ${#archives[@]} != 1 )); then
+            echo "Expected exactly one RT-BE92U firmware archive" >&2
+            exit 1
+          fi
+
+          archive_name="$(basename "${archives[0]}")"
+          expected_revision="${GITHUB_SHA:0:10}"
+          if [[ "$archive_name" != *"-g${expected_revision}.zip" ]]; then
+            echo "Firmware archive does not match revision $expected_revision" >&2
+            exit 1
+          fi
+
+          firmware_version="${archive_name#RT-BE92U_}"
+          firmware_version="${firmware_version%-g*.zip}"
+          firmware_version="${firmware_version/_/.}"
+          firmware_version="${firmware_version/_/-}"
+          expected_tag="rt-be92u-$firmware_version"
+          if [[ "$RELEASE_TAG" != "$expected_tag" ]]; then
+            echo "Release tag $RELEASE_TAG does not match firmware $expected_tag" >&2
+            exit 1
+          fi
+
+          assets=(release-assets/*)
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh api --method PATCH \
+              "repos/$GH_REPO/git/refs/tags/$RELEASE_TAG" \
+              --field sha="$GITHUB_SHA" \
+              --field force=true >/dev/null
+            gh release edit "$RELEASE_TAG" --target "$GITHUB_SHA"
+            while IFS= read -r existing_asset; do
+              if [[ "$existing_asset" == RT-BE92U_* && \
+                    "$existing_asset" != "$archive_name" && \
+                    "$existing_asset" != "$archive_name.sha256" ]]; then
+                gh release delete-asset "$RELEASE_TAG" "$existing_asset" --yes
+              fi
+            done < <(gh release view "$RELEASE_TAG" --json assets --jq '.assets[].name')
+            gh release upload "$RELEASE_TAG" "${assets[@]}" --clobber
+          else
+            gh release create "$RELEASE_TAG" "${assets[@]}" \
+              --target "$GITHUB_SHA" \
+              --title "RT-BE92U $RELEASE_TAG" \
+              --prerelease \
+              --notes "Custom RT-BE92U build with WAN MAC randomization and per-interface 802.1Q VLAN tagging." \
+              --generate-notes
+          fi
+
+          tag_object_type="$(gh api "repos/$GH_REPO/git/ref/tags/$RELEASE_TAG" --jq .object.type)"
+          tag_object_sha="$(gh api "repos/$GH_REPO/git/ref/tags/$RELEASE_TAG" --jq .object.sha)"
+          if [[ "$tag_object_type" == "tag" ]]; then
+            tag_object_type="$(gh api "repos/$GH_REPO/git/tags/$tag_object_sha" --jq .object.type)"
+            tag_object_sha="$(gh api "repos/$GH_REPO/git/tags/$tag_object_sha" --jq .object.sha)"
+          fi
+          if [[ "$tag_object_type" != "commit" || "$tag_object_sha" != "$GITHUB_SHA" ]]; then
+            echo "Release tag does not resolve to $GITHUB_SHA" >&2
+            exit 1
+          fi
+
+          mapfile -t release_assets < <(
+            gh release view "$RELEASE_TAG" --json assets \
+              --jq '.assets[].name | select(startswith("RT-BE92U_"))'
+          )
+          if (( ${#release_assets[@]} != 2 )) || \
+             [[ ! " ${release_assets[*]} " =~ " $archive_name " ]] || \
+             [[ ! " ${release_assets[*]} " =~ " $archive_name.sha256 " ]]; then
+            echo "Release contains stale or missing RT-BE92U assets" >&2
+            printf 'Asset: %s\n' "${release_assets[@]}" >&2
+            exit 1
+          fi

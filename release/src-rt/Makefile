@@ -297,7 +297,12 @@ export CONFIG_LINUX26=y
 export IFADDRS_LINKS=$(SRCBASE)/router/libusbmuxd-2.0.2/common/ifaddrs.c $(SRCBASE)/router/minidlna/ifaddrs.c $(SRCBASE)/router/miniupnpd/ifaddrs.c $(SRCBASE)/router/wsdd2/ifaddrs.c
 endif
 ifneq ($(BUILDREV),)
-export BUILDREV := -g$(shell git log --pretty=format:'%h' -n 1)
+ifeq ($(BUILDREV),1)
+BUILDREV_ID := $(shell git log --pretty=format:'%h' -n 1 2>/dev/null)
+else
+BUILDREV_ID := $(patsubst -g%,%,$(BUILDREV))
+endif
+export BUILDREV := -g$(BUILDREV_ID)
 endif
 #-include .config
 #
