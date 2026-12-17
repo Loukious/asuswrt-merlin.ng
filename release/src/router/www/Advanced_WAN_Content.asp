@@ -362,14 +362,15 @@ function initial(){
 	else
 		showhide("dot1q_setting",0);
 
-	if(productid == "BRT-AC828" || productid == "RT-AD7200"){      //MODELDEP: BRT-AC828, RT-AD7200
+	if(productid == "BRT-AC828" || productid == "RT-AD7200" || (isSupport("bcmhnd") && !isSupport("mswan"))){      //MODELDEP: BRT-AC828, RT-AD7200
 		var wan_type_name = wans_dualwan.split(" ")[`<% nvram_get("wan_unit"); %>` || 0].toUpperCase();
 		if((original_switch_wantag == "none" && original_switch_stb_x != "0") ||
-		   (original_switch_wantag != "none") || (wan_type_name != "WAN" && wan_type_name != "WAN2")){
+		   (original_switch_wantag != "none") || (["WAN", "WAN2", "LAN"].indexOf(wan_type_name) == -1)){
 			document.form.wan_dot1q.value = "0";
 			showhide("wan_dot1q_setting",0);
 		}else{
 			showhide("wan_dot1q_setting",1);
+			showhide("wan_vid_row", document.form.wan_dot1q.value == "1" ? 1 : 0);
 		}
 	}else{
 		document.form.wan_dot1q.value = "0";
@@ -683,7 +684,7 @@ function applyRule(){
 		document.form.ewan_dot1p.disabled = true;
 	}
 
-	if(productid == "BRT-AC828" || productid == "RT-AD7200"){	//MODELDEP: BRT-AC828,RT-AD7200
+	if(productid == "BRT-AC828" || productid == "RT-AD7200" || (isSupport("bcmhnd") && !isSupport("mswan"))){	//MODELDEP: BRT-AC828,RT-AD7200
 		if(original_wan_dot1q != document.form.wan_dot1q.value || original_wan_vid != document.form.wan_vid.value){
 			reboot_confirm=1;
 		}
@@ -771,7 +772,7 @@ function applyRule(){
 						conflict_functions += `, 802.1Q`;
 				}
 
-				if(document.form.wan_hwaddr_x.value.length > 0){
+				if(!document.form.wan_hwaddr_x.disabled && document.form.wan_hwaddr_x.value.length > 0){
 					autowan_conflict = true;
 					if(conflict_functions.length == 0)
 						conflict_functions = `<#BOP_isp_MACclone#>`;
@@ -1101,6 +1102,14 @@ function validForm(){
 			}
 		}
 	}
+	else if(isSupport("bcmhnd") && !isSupport("mswan") && document.form.wan_dot1q.value == 1) {
+		if(!validator.range(document.form.wan_vid, 3, 4094) ||
+		   (document.form.wan_vid.value >= 3880 && document.form.wan_vid.value <= 3887)) {
+			alert("VLAN ID " + document.form.wan_vid.value + " is reserved or invalid. Please use 3-3879 or 3888-4094.");
+			document.form.wan_vid.focus();
+			return false;
+		}
+	}
 	
 	if(document.form.wan_hostname.value.length > 0){
 		var alert_str = validator.domainName(document.form.wan_hostname);
@@ -1118,7 +1127,7 @@ function validForm(){
 		document.form.wan_hostname.value = trim(document.form.wan_hostname.value);
 	}	
 	
-	if(document.form.wan_hwaddr_x.value.length > 0)
+	if(!document.form.wan_hwaddr_x.disabled && document.form.wan_hwaddr_x.value.length > 0)
 			if(!check_macaddr(document.form.wan_hwaddr_x,check_hwaddr_flag(document.form.wan_hwaddr_x,'inner'))){
 					document.form.wan_hwaddr_x.select();
 					document.form.wan_hwaddr_x.focus();
@@ -1213,6 +1222,28 @@ function validForm(){
 	}
 
 	return true;
+}
+
+function update_pppoe_randmac_ui(){
+	var wan_proto = document.form.wan_proto.value;
+	var randmac_supported = (wan_proto == "pppoe" || wan_proto == "pptp" || wan_proto == "l2tp" || wan_proto == "dhcp");
+	var randmac_obj = document.form.wan_pppoe_randmac;
+	var randmac_enabled = false;
+
+	if(typeof(randmac_obj) != "undefined"){
+		if(!randmac_obj[0].checked && !randmac_obj[1].checked)
+			randmac_obj[1].checked = true;
+
+		randmac_enabled = (getRadioValue(randmac_obj) == "1");
+		inputCtrl(randmac_obj[0], randmac_supported ? 1 : 0);
+		inputCtrl(randmac_obj[1], randmac_supported ? 1 : 0);
+	}
+
+	var disable_mac_input = (randmac_supported && randmac_enabled);
+	inputCtrl(document.form.wan_hwaddr_x, disable_mac_input ? 0 : 1);
+
+	if(document.form.wan_hwaddr_clone)
+		document.form.wan_hwaddr_clone.disabled = disable_mac_input;
 }
 
 function done_validating(action){
@@ -1509,6 +1540,8 @@ function change_wan_type(wan_type, flag){
 		inputCtrl(document.form.wan_mtu, 1);
 		if(parseInt(document.form.wan_mtu.value) > 1500) document.form.wan_mtu.value = 1500;
 	}
+
+	update_pppoe_randmac_ui();
 }
 
 function fixed_change_wan_type(wan_type){
@@ -2710,14 +2743,14 @@ function get_default_wan_name(){
 						<tr>
 							<th><#WLANConfig11b_WirelessCtrl_button1name#></th>
 							<td>
-								<input type="radio" name="wan_dot1q" class="input" value="1" onclick="return change_common_radio(this, 'IPConnection', 'wan_dot1q', 1);" <% nvram_match("wan_dot1q", "1", "checked"); %>><#checkbox_Yes#>
-								<input type="radio" name="wan_dot1q" class="input" value="0" onclick="return change_common_radio(this, 'IPConnection', 'wan_dot1q', 0);" <% nvram_match("wan_dot1q", "0", "checked"); %>><#checkbox_No#>
+								<input type="radio" name="wan_dot1q" class="input" value="1" onclick="change_common_radio(this, 'IPConnection', 'wan_dot1q', 1);showhide('wan_vid_row',1);" <% nvram_match("wan_dot1q", "1", "checked"); %>><#checkbox_Yes#>
+								<input type="radio" name="wan_dot1q" class="input" value="0" onclick="change_common_radio(this, 'IPConnection', 'wan_dot1q', 0);showhide('wan_vid_row',0);" <% nvram_match("wan_dot1q", "0", "checked"); %>><#checkbox_No#>
 							</td>
 						</tr>
-						<tr>
+						<tr id="wan_vid_row">
 							<th>VLAN ID</th>
 							<td>
-								<input type="text" name="wan_vid" maxlength="4" class="input_6_table" value="<% nvram_get("wan_vid"); %>" onKeyPress="return validator.isNumber(this,event);"> ( 2 ~ 4094 )
+								<input type="text" name="wan_vid" maxlength="4" class="input_6_table" value="<% nvram_get("wan_vid"); %>" onKeyPress="return validator.isNumber(this,event);"> ( 3 ~ 3879, 3888 ~ 4094 )
 							</td>
 						</tr>
 						</table>
@@ -3115,11 +3148,18 @@ function get_default_wan_name(){
           		<div><input type="text" name="wan_hostname" class="input_32_table" maxlength="32" value="<% nvram_get("wan_hostname"); %>" onkeypress="return validator.isString(this, event)" autocorrect="off" autocapitalize="off"><br/><span id="alert_msg1" style="color:var(--wrt-badge-warning-color,#FFCC00);"></span></div>
           	</td>
         	</tr>
+		<tr>
+			<th>Randomize MAC before WAN connect</th>
+			<td>
+				<input type="radio" name="wan_pppoe_randmac" class="input" value="1" onclick="update_pppoe_randmac_ui();" <% nvram_match("wan_pppoe_randmac", "1", "checked"); %> /><#checkbox_Yes#>
+				<input type="radio" name="wan_pppoe_randmac" class="input" value="0" onclick="update_pppoe_randmac_ui();" <% nvram_match("wan_pppoe_randmac", "0", "checked"); %> /><#checkbox_No#>
+			</td>
+		</tr>
         	<tr>
           	<th ><a class="hintstyle" href="javascript:void(0);" onClick="openHint(7,16);"><#PPPConnection_x_MacAddressForISP_itemname#></a></th>
 				<td>
 					<input type="text" name="wan_hwaddr_x" class="input_20_table" maxlength="17" value="<% nvram_get("wan_hwaddr_x"); %>" onKeyPress="return validator.isHWAddr(this,event)" autocorrect="off" autocapitalize="off">
-					<input type="button" class="button_gen" onclick="showMAC();" value="<#BOP_isp_MACclone#>">
+					<input type="button" name="wan_hwaddr_clone" id="wan_hwaddr_clone" class="button_gen" onclick="showMAC();" value="<#BOP_isp_MACclone#>">
 				</td>
         	</tr>
 

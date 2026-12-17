@@ -1868,15 +1868,32 @@ TRACE_PT("3g begin with %s.\n", wan_ifname);
 		}
 #endif
 
-		ether_atoe((const char *) nvram_safe_get(strcat_r(prefix, "hwaddr", tmp)), (unsigned char *) eabuf);
-		if ((bcmp(eabuf, ifr.ifr_hwaddr.sa_data, ETHER_ADDR_LEN))
+		int randmac = (wan_proto == WAN_PPPOE || wan_proto == WAN_PPTP || wan_proto == WAN_L2TP || wan_proto == WAN_DHCP)
+			&& nvram_get_int(strcat_r(prefix, "pppoe_randmac", tmp));
+
+		if (randmac) {
+			unsigned char rand_ea[ETHER_ADDR_LEN];
+
+			if (f_read("/dev/urandom", rand_ea, sizeof(rand_ea)) == (int)sizeof(rand_ea)) {
+				/* Force unicast + locally administered MAC. */
+				rand_ea[0] &= 0xFE;
+				rand_ea[0] |= 0x02;
+				ether_etoa(rand_ea, eabuf);
+				nvram_set(strcat_r(prefix, "hwaddr", tmp), eabuf);
+				logmessage("wan", "Randomized WAN MAC on %s to %s", wan_ifname, eabuf);
+			}
+			ifconfig(wan_ifname, 0, NULL, NULL);
+		} else {
+			ether_atoe((const char *) nvram_safe_get(strcat_r(prefix, "hwaddr", tmp)), (unsigned char *) eabuf);
+			if ((bcmp(eabuf, ifr.ifr_hwaddr.sa_data, ETHER_ADDR_LEN))
 #if defined(RTCONFIG_WISP) \
  && (defined(RTCONFIG_RALINK) || defined(RTCONFIG_QCA))
-		 && !wisp_mode()
+			 && !wisp_mode()
 #endif
-		) {
-			/* current hardware address is different than user specified */
-			ifconfig(wan_ifname, 0, NULL, NULL);
+			) {
+				/* current hardware address is different than user specified */
+				ifconfig(wan_ifname, 0, NULL, NULL);
+			}
 		}
 
 		/* Configure i/f only once, specially for wireless i/f shared by multiple connections */
@@ -5389,6 +5406,86 @@ start_wan(void)
 
 #ifdef HND_ROUTER
 	fc_init();
+#endif
+
+#if defined(HND_ROUTER) && defined(RTCONFIG_DUALWAN) && !defined(RTCONFIG_MULTISERVICE_WAN)
+	if ((nvram_match("switch_wantag", "") || nvram_match("switch_wantag", "none")) &&
+	    !(nvram_match("switch_wantag", "none") && nvram_get_int("switch_stb_x") > 0)) {
+		char wan_ifnames[128], word[IFNAMSIZ], *next;
+		int unit = WAN_UNIT_FIRST;
+
+		strlcpy(wan_ifnames, nvram_safe_get("wan_ifnames"), sizeof(wan_ifnames));
+		foreach (word, wan_ifnames, next) {
+			char prefix[16], baseif[IFNAMSIZ], vlanif[IFNAMSIZ], vid_str[8];
+			char *vlan_suffix;
+			int vid;
+
+			if (unit >= WAN_UNIT_MAX)
+				break;
+			snprintf(prefix, sizeof(prefix), "wan%d_", unit);
+			vid = nvram_pf_get_int(prefix, "vid");
+			if (!eth_wantype(unit) ||
+			    !nvram_pf_match(prefix, "dot1q", "1") ||
+			    vid < 3 || vid > 4094 || (vid >= 3880 && vid <= 3887)) {
+				++unit;
+				continue;
+			}
+
+			strlcpy(baseif, word, sizeof(baseif));
+			vlan_suffix = strstr(baseif, ".v");
+			if (vlan_suffix != NULL)
+				*vlan_suffix = '\0';
+			if ((strncmp(baseif, "eth", 3) != 0 &&
+			     strcmp(baseif, "vlan4094") != 0 &&
+			     strcmp(baseif, "vlan2") != 0) ||
+			    find_word(nvram_safe_get("lan_ifnames"), baseif) != NULL) {
+				_dprintf("%s: refusing VLAN %d on non-WAN interface %s\n",
+					__func__, vid, baseif);
+				++unit;
+				continue;
+			}
+
+#if defined(IPVLAN3)
+			snprintf(vlanif, sizeof(vlanif), "%s.v%d", baseif, vid);
+			if (if_nametoindex(vlanif) == 0) {
+				snprintf(vid_str, sizeof(vid_str), "%d", vid);
+				ifconfig(baseif, IFUP, NULL, NULL);
+				eval("ip", "link", "add", "link", baseif,
+					"name", vlanif, "type", "vlan", "id", vid_str);
+				if (if_nametoindex(vlanif) == 0) {
+					_dprintf("%s: failed to create %s for VLAN %d\n",
+						__func__, vlanif, vid);
+					++unit;
+					continue;
+				}
+				eval("ifconfig", vlanif, "allmulti", "up");
+			}
+#else
+			snprintf(vlanif, sizeof(vlanif), "%s.v0", baseif);
+			if (if_nametoindex(vlanif) == 0) {
+				snprintf(vid_str, sizeof(vid_str), "%d", vid);
+				ifconfig(baseif, IFUP, NULL, NULL);
+				eval("vlanctl", "--mcast", "--if-create", baseif, "0");
+				if (if_nametoindex(vlanif) == 0) {
+					_dprintf("%s: failed to create %s for VLAN %d\n",
+						__func__, vlanif, vid);
+					++unit;
+					continue;
+				}
+				eval("vlanctl", "--if", baseif, "--rx", "--tags", "1",
+					"--filter-vid", vid_str, "0", "--pop-tag",
+					"--set-rxif", vlanif, "--rule-append");
+				eval("vlanctl", "--if", baseif, "--tx", "--tags", "0",
+					"--filter-txif", vlanif, "--push-tag", "--set-vid",
+					vid_str, "0", "--rule-append");
+				eval("ifconfig", vlanif, "allmulti", "up");
+			}
+#endif
+
+			nvram_pf_set(prefix, "ifname", vlanif);
+			++unit;
+		}
+	}
 #endif
 
 #if defined(RTCONFIG_USB_MODEM) && !defined(RTCONFIG_SOC_IPQ40XX)

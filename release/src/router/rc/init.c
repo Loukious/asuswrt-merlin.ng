@@ -4215,6 +4215,27 @@ void init_subunit(void)
 //  btn_xxxx_gpio
 //  led_xxxx_gpio
 static int reset_gpio = 1;
+
+#if defined(HND_ROUTER) && defined(RTCONFIG_DUALWAN)
+static int
+wan_dot1q_enabled(const char *prefix, int iptv_active)
+{
+#ifdef RTCONFIG_MULTISERVICE_WAN
+	(void)prefix;
+	(void)iptv_active;
+	return 0;
+#else
+	int vid;
+
+	if (iptv_active || !nvram_pf_match(prefix, "dot1q", "1"))
+		return 0;
+
+	vid = nvram_pf_get_int(prefix, "vid");
+	return vid >= 3 && vid <= 4094 && (vid < 3880 || vid > 3887);
+#endif
+}
+#endif
+
 int init_nvram(void)
 {
 	const int sw_mode __attribute__((unused)) = sw_mode();
@@ -28503,8 +28524,15 @@ void reconfig_manual_wan_ifnames(void) {
 					nvram_set("wan_ifname", "eth0");
 #ifdef RTCONFIG_DUALWAN
 				if (nvram_get("wans_dualwan")) {
+					int iptv_active = ((strlen(nvram_safe_get("switch_wantag")) > 0 &&
+						!nvram_match("switch_wantag", "none")) ||
+						(nvram_match("switch_wantag", "none") &&
+						nvram_get_int("switch_stb_x") > 0));
+
 					set_wan_phy("");
 					for(unit = WAN_UNIT_FIRST; unit < WAN_UNIT_MAX; ++unit) {
+						char wan_prefix[16];
+						snprintf(wan_prefix, sizeof(wan_prefix), "wan%d_", unit);
 						if (get_dualwan_by_unit(unit) == WANS_DUALWAN_IF_WAN) {
 							if (nvram_get("switch_wantag") &&
 							    !nvram_match("switch_wantag", "") &&
@@ -28521,6 +28549,12 @@ void reconfig_manual_wan_ifnames(void) {
 								else
 									add_wan_phy(nvram_safe_get("wan_ifname"));
 							}
+							else if (wan_dot1q_enabled(wan_prefix, iptv_active)) {
+								snprintf(wan1_ifname, sizeof(wan1_ifname), "%s.v%d",
+									nvram_safe_get("wan_ifname"),
+									nvram_pf_get_int(wan_prefix, "vid"));
+								add_wan_phy(wan1_ifname);
+							}
 							else
 								add_wan_phy(nvram_safe_get("wan_ifname"));
 
@@ -28529,10 +28563,21 @@ void reconfig_manual_wan_ifnames(void) {
 						else if (get_dualwan_by_unit(unit) == WANS_DUALWAN_IF_LAN)
 							/* set dualwan of rtkswitch(LAN) config on config_switch() */
 							if (nvram_get_int("wans_extwan") && nvram_match("wans_lanport", "1")) {
-								add_wan_phy("eth0");
+								if (wan_dot1q_enabled(wan_prefix, iptv_active)) {
+									snprintf(wan1_ifname, sizeof(wan1_ifname), "eth0.v%d",
+										nvram_pf_get_int(wan_prefix, "vid"));
+									add_wan_phy(wan1_ifname);
+								} else
+									add_wan_phy("eth0");
 								remove_from_list("eth0", all_ifnames, sizeof(all_ifnames));
-							} else
-								add_wan_phy("vlan2");
+							} else {
+								if (wan_dot1q_enabled(wan_prefix, iptv_active)) {
+									snprintf(wan1_ifname, sizeof(wan1_ifname), "vlan2.v%d",
+										nvram_pf_get_int(wan_prefix, "vid"));
+									add_wan_phy(wan1_ifname);
+								} else
+									add_wan_phy("vlan2");
+							}
 						else if (get_dualwan_by_unit(unit) == WANS_DUALWAN_IF_2G) {
 								add_wan_phy("wl0");
 								remove_from_list("wl0", all_ifnames, sizeof(all_ifnames));
