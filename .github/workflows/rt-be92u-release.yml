@@ -8,6 +8,8 @@ on:
         required: false
         type: string
   push:
+    branches:
+      - "main-sdk620"
     tags:
       - "rt-be92u-*"
 
@@ -123,7 +125,7 @@ jobs:
           retention-days: 14
 
   release:
-    if: ${{ github.event_name == 'push' || inputs.release_tag != '' }}
+    if: ${{ (github.event_name == 'push' && github.ref_type == 'tag') || inputs.release_tag != '' }}
     needs: build
     runs-on: ubuntu-24.04
     permissions:
@@ -131,7 +133,7 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
-      RELEASE_TAG: ${{ github.event_name == 'push' && github.ref_name || inputs.release_tag }}
+      RELEASE_TAG: ${{ (github.event_name == 'push' && github.ref_type == 'tag') && github.ref_name || inputs.release_tag }}
     steps:
       - name: Download firmware artifact
         uses: actions/download-artifact@v7
