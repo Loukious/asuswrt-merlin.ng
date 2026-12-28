@@ -188,7 +188,7 @@ jobs:
               --target "$GITHUB_SHA" \
               --title "RT-BE92U $RELEASE_TAG" \
               --prerelease \
-              --notes "Custom RT-BE92U build with WAN MAC randomization and per-interface 802.1Q VLAN tagging." \
+              --notes "Custom RT-BE92U build with WAN MAC randomization, per-interface 802.1Q VLAN tagging, and a wl driver fix for broadcast and multicast traffic (ARP, mDNS) failing after group key rotation." \
               --generate-notes
           fi
 

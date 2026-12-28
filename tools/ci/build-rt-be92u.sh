@@ -35,7 +35,19 @@ fi
 
 rm -f "$repo_root/release/src/router/zlib/stamp-h1"
 
+readonly wl_patch="$repo_root/tools/ci/patch-rt-be92u-wl.py"
+python3 "$wl_patch" apply "$sdk_dir/router-sysdep.rt-be92u/hnd_extra/prebuilt/wl.o"
+
 make -C "$sdk_dir" rt-be92u
+
+mapfile -t wl_modules < <(find "$sdk_dir" -type f -name wl.ko)
+if (( ${#wl_modules[@]} == 0 )); then
+	echo "Build completed without producing wl.ko" >&2
+	exit 1
+fi
+for wl_module in "${wl_modules[@]}"; do
+	python3 "$wl_patch" verify "$wl_module"
+done
 
 image_dir="$sdk_dir/image"
 if [[ ! -d "$image_dir" ]]; then
