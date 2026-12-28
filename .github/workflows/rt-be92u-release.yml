@@ -71,6 +71,13 @@ jobs:
         working-directory: asuswrt-merlin.ng
         run: |
           if git rev-parse --verify HEAD >/dev/null 2>&1; then
+            # Tag builds check out a detached HEAD. The SDK passes the output of
+            # "git branch" to a shell unquoted, where "(HEAD detached at ...)"
+            # is a syntax error, so give the commit a branch name.
+            if ! git symbolic-ref --quiet HEAD >/dev/null; then
+              git update-ref refs/heads/actions HEAD
+              git symbolic-ref HEAD refs/heads/actions
+            fi
             exit 0
           fi
 
